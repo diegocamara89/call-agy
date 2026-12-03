@@ -247,6 +247,44 @@ def test_default_model_e_cota() -> None:
         _agy._run_agy, _agy._find_agy = orig_run, orig_find
 
 
+def test_pasta_secundaria() -> None:
+    import tempfile
+    print("\n[conta secundaria por pasta, sem agy]")
+    salvo = {k: os.environ.get(k) for k in ("AGY_POOL_ROOT", "AGY_POOL_SLOT")}
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp)
+            os.environ["AGY_POOL_ROOT"] = tmp
+            os.environ.pop("AGY_POOL_SLOT", None)
+            for s in ("principal", "pool-a", "sec-1", "sec-2"):
+                (raiz / s).mkdir()
+            for s in ("principal", "sec-2"):  # principal logada nunca e usada; pool-a e sec-1 sem login
+                tok = raiz / s / _agy._POOL_TOKEN
+                tok.parent.mkdir(parents=True)
+                tok.write_text("falso")
+            env = _agy._pool_env()
+            check("sem escolha: primeira pasta com login, pulando a principal", env.get("USERPROFILE") == str(raiz / "sec-2"), str(env))
+            check("forca login em arquivo e HOME = pasta",
+                  env.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") == "true" and env.get("HOME") == str(raiz / "sec-2"), str(env))
+            os.environ["AGY_POOL_SLOT"] = "sec-1"
+            try:
+                _agy._pool_env()
+                check("slot escolhido sem login: recusa", False)
+            except AgyError as exc:
+                check("slot escolhido sem login: recusa", "pasta-login sec-1" in str(exc), str(exc))
+            os.environ["AGY_POOL_SLOT"] = "viva"
+            check("'viva' usa a conta do cofre", _agy._pool_env() == {})
+            os.environ.pop("AGY_POOL_SLOT")
+            (raiz / "sec-2" / _agy._POOL_TOKEN).unlink()
+            check("nenhuma secundaria logada: conta do cofre", _agy._pool_env() == {})
+    finally:
+        for k, v in salvo.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def test_imagem_puro() -> None:
     import struct
     import tempfile
@@ -507,6 +545,7 @@ def main() -> int:
     test_transport_validation()
     test_default_model_e_cota()
     test_resgate()
+    test_pasta_secundaria()
     test_imagem_puro()
     test_cota_refinada()
     test_exemplos_compilam()

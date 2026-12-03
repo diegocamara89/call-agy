@@ -240,6 +240,39 @@ def _find_agy() -> str:
     )
 
 
+_POOL_TOKEN = Path(".gemini") / "antigravity-cli" / "antigravity-oauth-token"
+
+
+def _pool_env() -> dict:
+    """
+    Conta SECUNDARIA por pasta (decisao do usuario em 02/12/2026: a delegacao nao usa a principal).
+
+    O octane loga cada secundaria em ~/.agy-pool/<slot> (`octane agy pasta-login sec-1`); com
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true e USERPROFILE/HOME = a pasta, o agy usa o login dela e
+    nao toca no cofre. AGY_POOL_SLOT escolhe o slot ('viva' = conta do cofre). Sem variavel: a
+    primeira pasta, em ordem, com login. Sem nenhuma: {} (conta do cofre), com aviso no stderr.
+    So testa se o arquivo de login existe; nunca o le.
+    """
+    escolha = (os.environ.get("AGY_POOL_SLOT") or "").strip()
+    if escolha.lower() == "viva":
+        return {}
+    raiz = Path(os.environ.get("AGY_POOL_ROOT") or (Path.home() / ".agy-pool"))
+    if escolha:
+        slots = [escolha]
+    else:
+        slots = sorted(p.name for p in raiz.iterdir() if p.is_dir()) if raiz.is_dir() else []
+    for s in slots:
+        if s == "principal" or not re.fullmatch(r"[A-Za-z0-9_-]+", s):
+            continue
+        pasta = raiz / s
+        if (pasta / _POOL_TOKEN).is_file():
+            return {"AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "true", "USERPROFILE": str(pasta), "HOME": str(pasta)}
+    if escolha:
+        raise AgyError(f"AGY_POOL_SLOT={escolha}: pasta sem login ({raiz / escolha}). Rode: octane agy pasta-login {escolha}")
+    print("call-agy: nenhuma secundaria logada em ~/.agy-pool; usando a conta do cofre", file=sys.stderr)
+    return {}
+
+
 def _looks_rate_limited(text: str | None) -> bool:
     """True se o texto/erro casar com sintoma transitorio de rate-limit/sobrecarga."""
     return bool(text) and bool(_RATE_RE.search(text))
@@ -444,9 +477,7 @@ def _run_agy(argv: list[str], timeout: int, cwd: str, env: dict | None,
     if os.name == "nt":
         creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
-    full_env = None
-    if env:
-        full_env = {**os.environ, **env}
+    full_env = {**os.environ, **_pool_env(), **(env or {})}
 
     out_file = open(stdout_path, "w", encoding="utf-8") if stdout_path else None
     proc = subprocess.Popen(
@@ -579,7 +610,7 @@ def _call_via_pty(prompt: str, model: str | None, timeout: int, cwd: str) -> Cal
 
     start = time.monotonic()
     try:
-        p = winpty.PtyProcess.spawn(cmd, dimensions=(50, 220), cwd=cwd)
+        p = winpty.PtyProcess.spawn(cmd, dimensions=(50, 220), cwd=cwd, env={**os.environ, **_pool_env()})
     except Exception as exc:
         raise AgyError(f"Falha ao spawnar o agy via ConPTY: {exc}") from exc
 
@@ -1409,7 +1440,9 @@ def generate_image(
     Returns:
         ImageResult. TIMEOUT nao significa que nao gerou: a pasta da conversa e varrida mesmo assim.
     """
-    brain = brain or BRAIN_DIR
+    if brain is None:  # a conversa nasce no perfil que o agy usou: a pasta da secundaria, se houver
+        casa = _pool_env().get("USERPROFILE")
+        brain = Path(casa) / ".gemini" / "antigravity-cli" / "brain" if casa else BRAIN_DIR
     refs_abs = [str(Path(r).resolve()) for r in refs]
     texto = prompt.rstrip()
     if refs_abs:
