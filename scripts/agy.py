@@ -67,6 +67,11 @@ from typing import Any, Callable
 #
 # Fonte da verdade = known_models(refresh=True). Ver "Manutencao do catalogo" no SKILL.md.
 KNOWN_MODELS: tuple[str, ...] = (
+    # 03/12/2026: as 4 secundarias do pool so tem o Gemini 4 Hydrogen (catalogo lido pelo octane em cada conta).
+    "Gemini 4 Hydrogen (High)",
+    "Gemini 4 Hydrogen (XHigh)",
+    "Gemini 4 Hydrogen (Medium)",
+    "Gemini 4 Hydrogen (Low)",
     "Gemini 3.8 Flash (High)",
     "Gemini 3.8 Flash (Medium)",
     "Gemini 3.8 Flash (Low)",
@@ -77,7 +82,7 @@ KNOWN_MODELS: tuple[str, ...] = (
 
 # Data (ISO) da ultima verificacao do catalogo, e a janela de revalidacao.
 # Sem historico: sobrescreva a data a cada checagem, mude ou nao a lista.
-CATALOG_CHECKED = "2026-11-18"
+CATALOG_CHECKED = "2026-12-03"
 CATALOG_RECHECK_DAYS = 15
 
 # Modelos usados quando quem chama NAO passa `model`. Quem escolhe e o ambiente (cada conta tem um catalogo diferente):
@@ -90,12 +95,12 @@ def _env(nome: str, padrao: str) -> str:
     return (os.environ.get(nome) or "").strip() or padrao
 
 
-DEFAULT_MODEL = _env("AGY_DEFAULT_MODEL", "Gemini 3.8 Flash (High)")
+DEFAULT_MODEL = _env("AGY_DEFAULT_MODEL", "Gemini 4 Hydrogen (High)")
 # Chairman/sintese: tier de raciocinio, NAO segue o default do settings.json de proposito
 # (rebaixar a sintese para um Flash degradaria o fanout/council).
-SYNTH_MODEL = _env("AGY_SYNTH_MODEL", "Claude Opus 4.6 (Thinking)")
+SYNTH_MODEL = _env("AGY_SYNTH_MODEL", "Gemini 4 Hydrogen (XHigh)")   # 03/12: Claude Opus saiu do catalogo das secundarias
 # Modelo rapido/terse para probes e triagem.
-PROBE_MODEL = _env("AGY_PROBE_MODEL", "Gemini 3.8 Flash (Low)")
+PROBE_MODEL = _env("AGY_PROBE_MODEL", "Gemini 4 Hydrogen (Low)")
 
 # Busca na web: sem teto o agy entra em laco de search_web (medido em 2026-11-10: 30 a 138
 # buscas em 600 s, nenhuma resposta final; com teto de 12, o mesmo prompt fechou em 159 s).
@@ -243,19 +248,75 @@ def _find_agy() -> str:
 _POOL_TOKEN = Path(".gemini") / "antigravity-cli" / "antigravity-oauth-token"
 
 
-def _pool_env() -> dict:
-    """
-    Conta SECUNDARIA por pasta (decisao do usuario em 02/12/2026: a delegacao nao usa a principal).
+_OCTANE_DELEGA = Path(os.environ.get("OCTANE_ROOT") or r"D:\MovedFromC\Users\marce\Diego\octane") / "scripts" / "agy-delega.ps1"
+_DELEGA_CACHE: dict[str, tuple[float, dict]] = {}
+_DELEGA_CACHE_S = 120.0
+_DELEGA_LOCK = threading.Lock()
 
-    O octane loga cada secundaria em ~/.agy-pool/<slot> (`octane agy pasta-login sec-1`); com
-    AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true e USERPROFILE/HOME = a pasta, o agy usa o login dela e
-    nao toca no cofre. AGY_POOL_SLOT escolhe o slot ('viva' = conta do cofre). Sem variavel: a
-    primeira pasta, em ordem, com login. Sem nenhuma: RECUSA (decisao de 03/12/2026: o cofre pode
-    ter a principal); so AGY_POOL_SLOT=viva usa o cofre. So testa se o arquivo de login existe; nunca o le.
+
+def _octane_delega(slot: str, model: str | None = None) -> dict | None:
+    """
+    Pede ao octane a secundaria para delegar (03/12/2026, pedido do usuario: "chamou agy, ja direciona").
+    O octane escolhe a de mais cota, nunca a principal nem a conta viva, e monta a pasta dela a partir do
+    login feito com 'l' no painel (um login so por conta). Com `model`, so vale conta que tem o modelo
+    (o octane le o catalogo de cada conta). Devolve o ambiente da pasta, ou None se o
+    octane nao esta instalado aqui. Recusa do octane vira AgyError. Reusa a escolha por 120 s (lote).
+    """
+    script = Path(os.environ.get("AGY_DELEGA_SCRIPT") or _OCTANE_DELEGA)
+    pwsh = shutil.which("pwsh")
+    if not script.is_file() or not pwsh:
+        return None
+    with _DELEGA_LOCK:
+        chave = f"{slot}|{model or ''}"
+        visto = _DELEGA_CACHE.get(chave)
+        if visto and time.monotonic() - visto[0] < _DELEGA_CACHE_S:
+            return dict(visto[1])
+        args = [pwsh, "-NoProfile", "-File", str(script)] + (["-Slot", slot] if slot else []) + (["-Model", model] if model else [])
+        try:
+            r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=120, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            raise AgyError("octane nao respondeu em 120 s ao escolher a conta secundaria do agy")
+        linhas = [l for l in (r.stdout or "").splitlines() if l.strip().startswith("{")]
+        try:
+            dado = json.loads(linhas[-1]) if linhas else {}
+        except json.JSONDecodeError:
+            dado = {}
+        if "error" in dado or not dado.get("folder"):
+            motivo = dado.get("error") or f"saida inesperada (codigo {r.returncode})"
+            raise AgyError(f"octane recusou a delegacao ao agy: {motivo}. Se faltar login: tecla l numa secundaria no painel (octane).")
+        pasta = str(dado["folder"])
+        env = {"AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "true", "USERPROFILE": pasta, "HOME": pasta}
+        _LOG.info("agy delegado a %s (%s)", dado.get("slot"), dado.get("sync"))
+        _DELEGA_CACHE[chave] = (time.monotonic(), env)
+        return dict(env)
+
+
+def _pool_env(model: str | None = None) -> dict:
+    """
+    Conta SECUNDARIA (decisao do usuario em 02/12/2026: a delegacao nao usa a principal).
+
+    Caminho normal (03/12/2026): o octane escolhe a secundaria e monta a pasta dela a partir do login
+    do painel (`_octane_delega`). Com AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true e USERPROFILE/HOME = a pasta,
+    o agy usa o login dela e nao toca no cofre. AGY_POOL_SLOT fixa o slot ('viva' = conta do cofre,
+    que pode ser a principal: so de proposito). Sem octane instalado: a primeira pasta de
+    ~/.agy-pool com login. Sem nenhuma: RECUSA. Aqui so se testa se o arquivo de login existe; nunca o le.
     """
     escolha = (os.environ.get("AGY_POOL_SLOT") or "").strip()
     if escolha.lower() == "viva":
         return {}
+    if model == _CATALOG_PROBE_ID:
+        model = None   # a consulta do catalogo usa um modelo que nao existe de proposito
+    try:
+        env = _octane_delega(escolha, model)
+    except AgyError as exc:
+        if "agy_delega_sem_modelo" not in str(exc):
+            raise
+        # Nenhuma conta tem o modelo: segue pela cota, e o proprio agy responde INVALID_MODEL com a lista da conta.
+        _LOG.warning("%s", exc)
+        env = _octane_delega(escolha, None)
+    if env is not None:
+        return env
     raiz = Path(os.environ.get("AGY_POOL_ROOT") or (Path.home() / ".agy-pool"))
     if escolha:
         slots = [escolha]
@@ -270,8 +331,8 @@ def _pool_env() -> dict:
     if escolha:
         raise AgyError(f"AGY_POOL_SLOT={escolha}: pasta sem login ({raiz / escolha}). Rode: octane agy pasta-login {escolha}")
     raise AgyError(
-        f"nenhuma secundaria logada em {raiz}: a delegacao nao usa a conta do cofre (pode ser a principal). "
-        "Rode: octane agy pasta-login sec-1 (ou tecla p no painel). Para usar o cofre de proposito: AGY_POOL_SLOT=viva"
+        f"nenhuma secundaria logada em {raiz} e octane ausente: a delegacao nao usa a conta do cofre (pode ser a principal). "
+        "Rode: octane agy pasta-login sec-1"
     )
 
 
@@ -479,7 +540,8 @@ def _run_agy(argv: list[str], timeout: int, cwd: str, env: dict | None,
     if os.name == "nt":
         creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
-    full_env = {**os.environ, **_pool_env(), **(env or {})}
+    modelo = argv[argv.index("--model") + 1] if "--model" in argv[:-1] else None
+    full_env = {**os.environ, **_pool_env(modelo), **(env or {})}
 
     out_file = open(stdout_path, "w", encoding="utf-8") if stdout_path else None
     proc = subprocess.Popen(

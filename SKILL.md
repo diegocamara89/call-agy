@@ -81,14 +81,16 @@ Existem no agy e o modulo ainda nao expoe: `--project`/`--new-project`, `--log-f
 ## Catalogo de modelos
 
 O catalogo **depende do plano da conta e muda com o tempo**. Confira o da sua conta com `python scripts/agy.py models --refresh`.
-`KNOWN_MODELS` e so um instantaneo (verificado em 2026-11-18); um ID fora dele e conferido ao vivo no agy antes de a chamada ser recusada.
+`KNOWN_MODELS` e so um instantaneo (verificado em 2026-12-03); um ID fora dele e conferido ao vivo no agy antes de a chamada ser recusada.
 
-- **Conta usada (02/12/2026): uma SECUNDARIA, nunca a principal.** Toda chamada roda o agy com o perfil na pasta
-  `~/.agy-pool/<slot>` (login feito com `octane agy pasta-login sec-1`), sem tocar no cofre. `AGY_POOL_SLOT=sec-3`
-  escolhe o slot; `AGY_POOL_SLOT=viva` volta a conta do cofre. Sem variavel: a primeira pasta com login. Sem nenhuma
-  pasta logada, RECUSA (03/12/2026): o cofre pode ter a principal; so `AGY_POOL_SLOT=viva` usa o cofre. A imagem gerada e colhida no `brain` da mesma pasta.
+- **Conta usada: uma SECUNDARIA, escolhida sozinha (03/12/2026).** Antes de cada chamada o modulo pede ao octane
+  (`scripts/agy-delega.ps1`) a secundaria com mais cota que TEM o modelo pedido; nunca a principal, nunca a conta viva
+  do agy do usuario. O octane monta a pasta `~/.agy-pool/<slot>` a partir do login feito com `l` no painel (um login
+  so por conta; relogar com `l` basta) e o agy roda nela, sem tocar no cofre. A escolha vale 120 s no mesmo processo.
+  `AGY_POOL_SLOT=sec-3` fixa o slot; `AGY_POOL_SLOT=viva` usa o cofre (pode ser a principal: so de proposito).
+  Erro do octane vira `AgyError` com o codigo (`agy_delega_sem_secundaria`: nenhuma com login e cota). A imagem gerada e colhida no `brain` da mesma pasta.
 - **Escolha do modelo pelo ambiente:** `AGY_DEFAULT_MODEL` (padrao quando `model` nao e passado), `AGY_IMAGE_MODEL`, `AGY_IMAGE_TIMEOUT`,
-  `AGY_SYNTH_MODEL` e `AGY_PROBE_MODEL`. Sem elas, vale o padrao do modulo (`Gemini 3.8 Flash (High)`). Passar `model=` na chamada vence tudo.
+  `AGY_SYNTH_MODEL` e `AGY_PROBE_MODEL`. Sem elas, vale o padrao do modulo (`Gemini 4 Hydrogen (High)`). Passar `model=` na chamada vence tudo.
 - **Modelo padrao.** O modulo nunca omite `--model`: o agy cru usaria o default do `settings.json` do usuario, que em
   2026-09-30 era **Claude Opus 4.6 (Thinking)** — o balde de cota menor. Script que chama `agy -p`
   direto, fora do modulo, precisa passar `--model` explicito pelo mesmo motivo.
@@ -100,11 +102,13 @@ O catalogo **depende do plano da conta e muda com o tempo**. Confira o da sua co
 
 | ID literal (`--model "..."`) | Uso |
 |---|---|
-| `Gemini 3.8 Flash (High)` | padrao do modulo; imagem (1024x1024 em 228 s numa conta sem plano pago) |
-| `Gemini 3.8 Flash (Medium)` | triagem |
-| `Gemini 3.8 Flash (Low)` | probes |
+| `Gemini 4 Hydrogen (High)` | padrao do modulo; imagem (1024x1024 em 40 s na sec-2, 03/12) |
+| `Gemini 4 Hydrogen (Medium)` | triagem |
+| `Gemini 4 Hydrogen (Low)` | probes |
+| `Gemini 3.8 Flash (High/Medium/Low)` | saiu do catalogo das 4 secundarias (03/12); so se a conta ainda tiver |
 | `Claude Sonnet 4.6 (Thinking)` | raciocinio, review (balde Claude; pode sair do catalogo) |
-| `Claude Opus 4.6 (Thinking)` | chairman do council (balde Claude; pode sair do catalogo) |
+| `Gemini 4 Hydrogen (XHigh)` | chairman do council (`SYNTH_MODEL` desde 03/12) |
+| `Claude Opus 4.6 (Thinking)` | saiu do catalogo das secundarias (03/12) |
 | `GPT-OSS 120B (Medium)` | nao usar |
 
 **Contas com plano pago** viram tambem modelos mais novos. Medido em 17/11/2026 numa conta com plano: `Gemini 4 Hydrogen (High)` foi o melhor

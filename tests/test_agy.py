@@ -12,6 +12,7 @@ Rodar:
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -250,11 +251,12 @@ def test_default_model_e_cota() -> None:
 def test_pasta_secundaria() -> None:
     import tempfile
     print("\n[conta secundaria por pasta, sem agy]")
-    salvo = {k: os.environ.get(k) for k in ("AGY_POOL_ROOT", "AGY_POOL_SLOT")}
+    salvo = {k: os.environ.get(k) for k in ("AGY_POOL_ROOT", "AGY_POOL_SLOT", "AGY_DELEGA_SCRIPT")}
     try:
         with tempfile.TemporaryDirectory() as tmp:
             raiz = Path(tmp)
             os.environ["AGY_POOL_ROOT"] = tmp
+            os.environ["AGY_DELEGA_SCRIPT"] = str(raiz / "nao-existe.ps1")  # sem octane: caminho das pastas
             os.environ.pop("AGY_POOL_SLOT", None)
             for s in ("principal", "pool-a", "sec-1", "sec-2"):
                 (raiz / s).mkdir()
@@ -280,8 +282,48 @@ def test_pasta_secundaria() -> None:
                 _agy._pool_env()
                 check("nenhuma secundaria logada: recusa", False)
             except AgyError as exc:
-                check("nenhuma secundaria logada: recusa", "AGY_POOL_SLOT=viva" in str(exc), str(exc))
+                check("nenhuma secundaria logada: recusa sem sugerir o cofre",
+                      "pasta-login" in str(exc) and "AGY_POOL_SLOT=viva" not in str(exc), str(exc))
     finally:
+        for k, v in salvo.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_octane_escolhe() -> None:
+    import tempfile
+    print("\n[octane escolhe a secundaria, sem agy]")
+    if not shutil.which("pwsh"):
+        print("  (pulado: sem pwsh)")
+        return
+    salvo = {k: os.environ.get(k) for k in ("AGY_POOL_SLOT", "AGY_DELEGA_SCRIPT")}
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            falso = Path(tmp) / "delega.ps1"
+            falso.write_text(
+                "param([string]$Slot)\n"
+                "if ($Slot -eq 'ruim') { '{\"error\":\"agy_delega_sem_secundaria: teste\"}'; exit 1 }\n"
+                "$s = if ($Slot) { $Slot } else { 'sec-3' }\n"
+                "@{ slot = $s; folder = \"C:\\pool\\$s\"; remaining = 0.9; sync = 'copiou' } | ConvertTo-Json -Compress\n",
+                encoding="utf-8")
+            os.environ["AGY_DELEGA_SCRIPT"] = str(falso)
+            os.environ.pop("AGY_POOL_SLOT", None)
+            _agy._DELEGA_CACHE.clear()
+            env = _agy._pool_env()
+            check("sem escolha: usa a pasta que o octane escolheu", env.get("USERPROFILE") == r"C:\pool\sec-3", str(env))
+            check("forca login em arquivo", env.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") == "true", str(env))
+            os.environ["AGY_POOL_SLOT"] = "sec-2"
+            check("slot fixo vai ao octane", _agy._pool_env().get("HOME") == r"C:\pool\sec-2")
+            os.environ["AGY_POOL_SLOT"] = "ruim"
+            try:
+                _agy._pool_env()
+                check("recusa do octane vira erro", False)
+            except AgyError as exc:
+                check("recusa do octane vira erro, com o codigo", "agy_delega_sem_secundaria" in str(exc), str(exc))
+    finally:
+        _agy._DELEGA_CACHE.clear()
         for k, v in salvo.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -513,9 +555,10 @@ def test_live_parallel() -> None:
 def test_live_models_refresh() -> None:
     print("\n[LIVE known_models(refresh=True)]")
     models = known_models(refresh=True)
-    check("14+ modelos", len(models) >= 14, f"n={len(models)}")
-    check("contem o Flash atual", "Gemini 3.8 Flash (Low)" in models)
-    check("contem o synth", "Claude Opus 4.6 (Thinking)" in models)
+    # 03/12/2026: o catalogo e o da SECUNDARIA escolhida (as 4 so tem o Gemini 4 Hydrogen); o teste confere os padroes.
+    check("catalogo nao vazio", len(models) >= 1, f"n={len(models)}")
+    check("contem o modelo padrao", _agy.DEFAULT_MODEL in models, str(models))
+    check("contem o synth", _agy.SYNTH_MODEL in models, str(models))
 
 
 def test_live_pipeline_chain() -> None:
@@ -550,6 +593,7 @@ def main() -> int:
     test_default_model_e_cota()
     test_resgate()
     test_pasta_secundaria()
+    test_octane_escolhe()
     test_imagem_puro()
     test_cota_refinada()
     test_exemplos_compilam()
