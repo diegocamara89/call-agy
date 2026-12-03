@@ -276,7 +276,11 @@ def test_pasta_secundaria() -> None:
             check("'viva' usa a conta do cofre", _agy._pool_env() == {})
             os.environ.pop("AGY_POOL_SLOT")
             (raiz / "sec-2" / _agy._POOL_TOKEN).unlink()
-            check("nenhuma secundaria logada: conta do cofre", _agy._pool_env() == {})
+            try:
+                _agy._pool_env()
+                check("nenhuma secundaria logada: recusa", False)
+            except AgyError as exc:
+                check("nenhuma secundaria logada: recusa", "AGY_POOL_SLOT=viva" in str(exc), str(exc))
     finally:
         for k, v in salvo.items():
             if v is None:

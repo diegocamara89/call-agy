@@ -250,8 +250,8 @@ def _pool_env() -> dict:
     O octane loga cada secundaria em ~/.agy-pool/<slot> (`octane agy pasta-login sec-1`); com
     AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true e USERPROFILE/HOME = a pasta, o agy usa o login dela e
     nao toca no cofre. AGY_POOL_SLOT escolhe o slot ('viva' = conta do cofre). Sem variavel: a
-    primeira pasta, em ordem, com login. Sem nenhuma: {} (conta do cofre), com aviso no stderr.
-    So testa se o arquivo de login existe; nunca o le.
+    primeira pasta, em ordem, com login. Sem nenhuma: RECUSA (decisao de 03/12/2026: o cofre pode
+    ter a principal); so AGY_POOL_SLOT=viva usa o cofre. So testa se o arquivo de login existe; nunca o le.
     """
     escolha = (os.environ.get("AGY_POOL_SLOT") or "").strip()
     if escolha.lower() == "viva":
@@ -269,8 +269,10 @@ def _pool_env() -> dict:
             return {"AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "true", "USERPROFILE": str(pasta), "HOME": str(pasta)}
     if escolha:
         raise AgyError(f"AGY_POOL_SLOT={escolha}: pasta sem login ({raiz / escolha}). Rode: octane agy pasta-login {escolha}")
-    print("call-agy: nenhuma secundaria logada em ~/.agy-pool; usando a conta do cofre", file=sys.stderr)
-    return {}
+    raise AgyError(
+        f"nenhuma secundaria logada em {raiz}: a delegacao nao usa a conta do cofre (pode ser a principal). "
+        "Rode: octane agy pasta-login sec-1 (ou tecla p no painel). Para usar o cofre de proposito: AGY_POOL_SLOT=viva"
+    )
 
 
 def _looks_rate_limited(text: str | None) -> bool:

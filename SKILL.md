@@ -86,7 +86,7 @@ O catalogo **depende do plano da conta e muda com o tempo**. Confira o da sua co
 - **Conta usada (02/12/2026): uma SECUNDARIA, nunca a principal.** Toda chamada roda o agy com o perfil na pasta
   `~/.agy-pool/<slot>` (login feito com `octane agy pasta-login sec-1`), sem tocar no cofre. `AGY_POOL_SLOT=sec-3`
   escolhe o slot; `AGY_POOL_SLOT=viva` volta a conta do cofre. Sem variavel: a primeira pasta com login. Sem nenhuma
-  pasta logada, cai na conta do cofre e avisa no stderr. A imagem gerada e colhida no `brain` da mesma pasta.
+  pasta logada, RECUSA (03/12/2026): o cofre pode ter a principal; so `AGY_POOL_SLOT=viva` usa o cofre. A imagem gerada e colhida no `brain` da mesma pasta.
 - **Escolha do modelo pelo ambiente:** `AGY_DEFAULT_MODEL` (padrao quando `model` nao e passado), `AGY_IMAGE_MODEL`, `AGY_IMAGE_TIMEOUT`,
   `AGY_SYNTH_MODEL` e `AGY_PROBE_MODEL`. Sem elas, vale o padrao do modulo (`Gemini 3.8 Flash (High)`). Passar `model=` na chamada vence tudo.
 - **Modelo padrao.** O modulo nunca omite `--model`: o agy cru usaria o default do `settings.json` do usuario, que em
