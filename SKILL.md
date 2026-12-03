@@ -89,6 +89,9 @@ O catalogo **depende do plano da conta e muda com o tempo**. Confira o da sua co
   so por conta; relogar com `l` basta) e o agy roda nela, sem tocar no cofre. A escolha vale 120 s no mesmo processo.
   `AGY_POOL_SLOT=sec-3` fixa o slot; `AGY_POOL_SLOT=viva` usa o cofre (pode ser a principal: so de proposito).
   Erro do octane vira `AgyError` com o codigo (`agy_delega_sem_secundaria`: nenhuma com login e cota). A imagem gerada e colhida no `brain` da mesma pasta.
+  Conta barrada pelo Google ("Eligibility check failed ... not eligible for Antigravity"): o modulo avisa o octane
+  (`-Ineligible`) e tenta a proxima conta sozinho; o octane a pula por 6 h e depois confere pelo catalogo (0 token).
+  Com `AGY_POOL_SLOT` fixo nao troca. Resolver a conta barrada e com o dono (verificar no navegador).
 - **Escolha do modelo pelo ambiente:** `AGY_DEFAULT_MODEL` (padrao quando `model` nao e passado), `AGY_IMAGE_MODEL`, `AGY_IMAGE_TIMEOUT`,
   `AGY_SYNTH_MODEL` e `AGY_PROBE_MODEL`. Sem elas, vale o padrao do modulo (`Gemini 4 Hydrogen (High)`). Passar `model=` na chamada vence tudo.
 - **Modelo padrao.** O modulo nunca omite `--model`: o agy cru usaria o default do `settings.json` do usuario, que em

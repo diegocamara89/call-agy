@@ -331,6 +331,72 @@ def test_octane_escolhe() -> None:
                 os.environ[k] = v
 
 
+def test_conta_barrada_troca() -> None:
+    import tempfile
+    print("\n[conta barrada pelo Google: a delegacao pula para a proxima, sem agy]")
+    if not shutil.which("pwsh"):
+        print("  (pulado: sem pwsh)")
+        return
+    salvo = {k: os.environ.get(k) for k in ("AGY_POOL_SLOT", "AGY_DELEGA_SCRIPT")}
+    original = _agy._call_agy_result_once
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            falso = Path(tmp) / "delega.ps1"
+            marcas = Path(tmp) / "inelegiveis.txt"
+            falso.write_text(
+                "param([string]$Slot, [string]$Model, [string[]]$Ineligible = @())\n"
+                f"$log = '{marcas}'\n"
+                "$ja = @(@(if (Test-Path $log) { Get-Content $log }) + @($Ineligible | ForEach-Object { $_ -split ',' }) | Where-Object { $_ })\n"
+                "$ja | Set-Content $log\n"
+                "$s = if ($Slot) { $Slot } else { @('sec-1', 'sec-2', 'sec-3') | Where-Object { $_ -notin $ja } | Select-Object -First 1 }\n"
+                "if (-not $s) { '{\"error\":\"agy_delega_sem_secundaria: todas barradas\"}'; exit 1 }\n"
+                "@{ slot = $s; folder = \"C:\\pool\\$s\"; remaining = 0.9; sync = 'igual' } | ConvertTo-Json -Compress\n",
+                encoding="utf-8")
+            os.environ["AGY_DELEGA_SCRIPT"] = str(falso)
+            os.environ.pop("AGY_POOL_SLOT", None)
+            barradas = {"sec-1", "sec-2"}
+
+            def falso_once(prompt, model=None, timeout=0, **kw):
+                pasta = _agy._pool_env(model).get("USERPROFILE")
+                _agy._TLS.pasta = pasta
+                slot = pasta.rsplit("\\", 1)[-1]
+                if slot in barradas:
+                    return _agy.CallResult(False, "", model, "AUTH_ERROR",
+                                           "Eligibility check failed: Your current account is not eligible for Antigravity.", 1.0)
+                return _agy.CallResult(True, f"ok de {slot}", model, "OK", None, 1.0)
+
+            _agy._call_agy_result_once = falso_once
+            _agy._DELEGA_CACHE.clear()
+            _agy._INELEGIVEIS.clear()
+            r = _agy.call_agy_result("2+2", model="Gemini 4 Hydrogen (Low)")
+            check("pula as duas barradas e responde pela sec-3", r.ok and r.text == "ok de sec-3", str(r))
+            check("o octane recebeu as barradas", set(marcas.read_text().split()) == {"sec-1", "sec-2"}, marcas.read_text())
+
+            os.environ["AGY_POOL_SLOT"] = "sec-1"
+            _agy._DELEGA_CACHE.clear()
+            r2 = _agy.call_agy_result("2+2", model="Gemini 4 Hydrogen (Low)")
+            check("slot fixo: devolve o erro sem trocar", not r2.ok and "Eligibility" in (r2.error or ""), str(r2))
+
+            os.environ.pop("AGY_POOL_SLOT", None)
+            barradas.add("sec-3")
+            marcas.write_text("", encoding="utf-8")
+            _agy._DELEGA_CACHE.clear()
+            try:
+                _agy.call_agy_result("2+2", model="Gemini 4 Hydrogen (Low)")
+                check("todas barradas: recusa do octane vira erro", False)
+            except AgyError as exc:
+                check("todas barradas: recusa do octane vira erro", "todas barradas" in str(exc), str(exc))
+    finally:
+        _agy._call_agy_result_once = original
+        _agy._DELEGA_CACHE.clear()
+        _agy._INELEGIVEIS.clear()
+        for k, v in salvo.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def test_imagem_puro() -> None:
     import struct
     import tempfile
@@ -594,6 +660,7 @@ def main() -> int:
     test_resgate()
     test_pasta_secundaria()
     test_octane_escolhe()
+    test_conta_barrada_troca()
     test_imagem_puro()
     test_cota_refinada()
     test_exemplos_compilam()

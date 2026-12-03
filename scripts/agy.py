@@ -170,6 +170,10 @@ QUOTA_FATAL_SECONDS = 600
 # Heuristica de falta de autenticacao. Pode ser TRANSITORIO (cota mascarada de auth).
 _AUTH_RE = re.compile(r"login|auth|unauthorized|sign in|not logged", re.IGNORECASE)
 
+# Conta barrada pelo Google (03/12/2026, sec-1 e sec-2): "Eligibility check failed: Your current account is not
+# eligible for Antigravity. Verify your account to continue." Nao passa sozinho: a delegacao troca de conta.
+_INELIGIBLE_RE = re.compile(r"eligibility check failed|not eligible for antigravity", re.IGNORECASE)
+
 # Assinatura do erro de modelo invalido no envelope JSON do agy.
 _INVALID_MODEL_RE = re.compile(r"invalid model selection|is not recognized as a known model",
                                re.IGNORECASE)
@@ -252,6 +256,8 @@ _OCTANE_DELEGA = Path(os.environ.get("OCTANE_ROOT") or r"D:\MovedFromC\Users\mar
 _DELEGA_CACHE: dict[str, tuple[float, dict]] = {}
 _DELEGA_CACHE_S = 120.0
 _DELEGA_LOCK = threading.Lock()
+_INELEGIVEIS: set[str] = set()      # slots que o agy recusou; vao ao octane na proxima escolha (-Ineligible)
+_TLS = threading.local()            # _TLS.pasta = pasta da secundaria usada na ultima chamada desta thread
 
 
 def _octane_delega(slot: str, model: str | None = None) -> dict | None:
@@ -272,19 +278,23 @@ def _octane_delega(slot: str, model: str | None = None) -> dict | None:
         if visto and time.monotonic() - visto[0] < _DELEGA_CACHE_S:
             return dict(visto[1])
         args = [pwsh, "-NoProfile", "-File", str(script)] + (["-Slot", slot] if slot else []) + (["-Model", model] if model else [])
+        if _INELEGIVEIS:
+            args += ["-Ineligible", ",".join(sorted(_INELEGIVEIS))]
         try:
             r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                timeout=120, stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
             raise AgyError("octane nao respondeu em 120 s ao escolher a conta secundaria do agy")
+        _INELEGIVEIS.clear()   # o octane ja gravou a marca no estado dele (antes de escolher)
         linhas = [l for l in (r.stdout or "").splitlines() if l.strip().startswith("{")]
         try:
             dado = json.loads(linhas[-1]) if linhas else {}
         except json.JSONDecodeError:
             dado = {}
         if "error" in dado or not dado.get("folder"):
-            motivo = dado.get("error") or f"saida inesperada (codigo {r.returncode})"
-            raise AgyError(f"octane recusou a delegacao ao agy: {motivo}. Se faltar login: tecla l numa secundaria no painel (octane).")
+            motivo = (dado.get("error") or f"saida inesperada (codigo {r.returncode})").rstrip(". ")
+            dica = "" if "Barradas pelo Google" in motivo else " Se faltar login: tecla l numa secundaria no painel (octane)."
+            raise AgyError(f"octane recusou a delegacao ao agy: {motivo}.{dica}")
         pasta = str(dado["folder"])
         env = {"AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "true", "USERPROFILE": pasta, "HOME": pasta}
         _LOG.info("agy delegado a %s (%s)", dado.get("slot"), dado.get("sync"))
@@ -541,7 +551,9 @@ def _run_agy(argv: list[str], timeout: int, cwd: str, env: dict | None,
         creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
     modelo = argv[argv.index("--model") + 1] if "--model" in argv[:-1] else None
-    full_env = {**os.environ, **_pool_env(modelo), **(env or {})}
+    pool = _pool_env(modelo)
+    _TLS.pasta = pool.get("USERPROFILE")
+    full_env = {**os.environ, **pool, **(env or {})}
 
     out_file = open(stdout_path, "w", encoding="utf-8") if stdout_path else None
     proc = subprocess.Popen(
@@ -743,7 +755,41 @@ def _call_via_pty(prompt: str, model: str | None, timeout: int, cwd: str) -> Cal
 # --------------------------------------------------------------------------- Nucleo
 
 
-def call_agy_result(
+def _marca_inelegivel(pasta: str) -> str:
+    """Anota o slot da pasta para o octane marcar na proxima escolha e esquece as escolhas guardadas."""
+    slot = Path(pasta).name
+    with _DELEGA_LOCK:
+        _INELEGIVEIS.add(slot)
+        _DELEGA_CACHE.clear()
+    return slot
+
+
+def call_agy_result(prompt: str, model: str | None = None, timeout: int = DEFAULT_TIMEOUT, **kwargs) -> CallResult:
+    """
+    Igual a `_call_agy_result_once` (ver la os argumentos), mais uma regra: se o Google barrar a conta
+    secundaria escolhida ("not eligible for Antigravity"), avisa o octane e tenta a proxima conta, ate
+    MAX_INELIGIBLE_SWITCHES vezes. Com AGY_POOL_SLOT fixo ou USERPROFILE em `env`, nao troca: devolve o erro.
+    """
+    trocas: list[str] = []
+    while True:
+        _TLS.pasta = None
+        r = _call_agy_result_once(prompt, model, timeout, **kwargs)
+        pasta = getattr(_TLS, "pasta", None)
+        fixa = bool((os.environ.get("AGY_POOL_SLOT") or "").strip()) or "USERPROFILE" in (kwargs.get("env") or {})
+        if r.ok or fixa or not pasta or not _INELIGIBLE_RE.search(r.error or ""):
+            return r
+        slot = _marca_inelegivel(pasta)
+        trocas.append(slot)
+        if len(trocas) > MAX_INELIGIBLE_SWITCHES:
+            r.error = f"{r.error} [contas barradas pelo Google: {', '.join(trocas)}; o dono verifica a conta no navegador]"
+            return r
+        _LOG.warning("conta %s barrada pelo Google (nao elegivel para o Antigravity): tentando a proxima", slot)
+
+
+MAX_INELIGIBLE_SWITCHES = 4
+
+
+def _call_agy_result_once(
     prompt: str,
     model: str | None = None,
     timeout: int = DEFAULT_TIMEOUT,
@@ -1504,8 +1550,9 @@ def generate_image(
     Returns:
         ImageResult. TIMEOUT nao significa que nao gerou: a pasta da conversa e varrida mesmo assim.
     """
-    if brain is None:  # a conversa nasce no perfil que o agy usou: a pasta da secundaria, se houver
-        casa = _pool_env().get("USERPROFILE")
+    auto = brain is None
+    if auto:  # a conversa nasce no perfil que o agy usou: a pasta da secundaria, se houver
+        casa = _pool_env(model).get("USERPROFILE")
         brain = Path(casa) / ".gemini" / "antigravity-cli" / "brain" if casa else BRAIN_DIR
     refs_abs = [str(Path(r).resolve()) for r in refs]
     texto = prompt.rstrip()
@@ -1516,6 +1563,10 @@ def generate_image(
 
     antes = _brain_conversations(brain)
     r = call_agy_result(texto, model=model, timeout=timeout, cwd=cwd, add_dirs=add_dirs)
+    usada = getattr(_TLS, "pasta", None)
+    if auto and usada and Path(usada) / ".gemini" / "antigravity-cli" / "brain" != brain:
+        # a chamada trocou de conta (ex.: a primeira estava barrada pelo Google): a conversa esta na pasta usada
+        brain, antes = Path(usada) / ".gemini" / "antigravity-cli" / "brain", set()
     if r.status in {"QUOTA_EXHAUSTED", "INVALID_MODEL", "AUTH_ERROR"}:
         return ImageResult(False, None, r.status, r.error, call=r)
 
@@ -1570,13 +1621,19 @@ def _probe_model_catalog(timeout: int = 60) -> tuple[str, ...]:
     """
     agy_exe = _find_agy()
     argv = [agy_exe, "-p", "x", "--model", _CATALOG_PROBE_ID, "--output-format", "json"]
-    _rc, stdout, _stderr, timed_out = _run_agy(argv, timeout, str(Path.home()), None)
-    if timed_out:
-        raise AgyError(f"Probe de catalogo estourou {timeout}s.")
-    env_json = _parse_envelope(stdout)
-    if not env_json:
-        raise AgyError(f"Probe de catalogo sem envelope JSON (raw_len={len(stdout)}).")
-    err = env_json.get("error") or ""
+    for _ in range(MAX_INELIGIBLE_SWITCHES + 1):
+        _TLS.pasta = None
+        _rc, stdout, _stderr, timed_out = _run_agy(argv, timeout, str(Path.home()), None)
+        if timed_out:
+            raise AgyError(f"Probe de catalogo estourou {timeout}s.")
+        env_json = _parse_envelope(stdout)
+        if not env_json:
+            raise AgyError(f"Probe de catalogo sem envelope JSON (raw_len={len(stdout)}).")
+        err = env_json.get("error") or ""
+        pasta = getattr(_TLS, "pasta", None)
+        if not (pasta and _INELIGIBLE_RE.search(err) and not (os.environ.get("AGY_POOL_SLOT") or "").strip()):
+            break
+        _LOG.warning("conta %s barrada pelo Google: catalogo pela proxima", _marca_inelegivel(pasta))
     if "Available models:" not in err:
         raise AgyError(f"Probe de catalogo sem lista de modelos. error={err[:200]!r}")
     block = err.split("Available models:", 1)[1]
